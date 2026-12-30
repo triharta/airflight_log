@@ -1,0 +1,33 @@
+{
+  "skills": {
+    "ctx-doctor": {
+      "commit": "3c6aebe41a73ab8ac1ff52a69508e4b8f3b93ccd",
+      "computedHash": "f6bf0ed4d91c795ca5a55e13a1f67beb6e6690a461085b08d24ae04b7b9273f6",
+      "skillPath": "skills/ctx-doctor/SKILL.md",
+      "source": "mksglu/context-mode",
+      "sourceType": "github"
+    },
+    "ctx-stats": {
+      "commit": "3c6aebe41a73ab8ac1ff52a69508e4b8f3b93ccd",
+      "computedHash": "46d9ea02f75fe8b1cda3b90e5ca88d509d23c1b752fc418a35fae09ed0c57390",
+      "skillPath": "skills/ctx-stats/SKILL.md",
+      "source": "mksglu/context-mode",
+      "sourceType": "github"
+    },
+    "ctx-upgrade": {
+      "commit": "3c6aebe41a73ab8ac1ff52a69508e4b8f3b93ccd",
+      "computedHash": "ffe62b9135603e6e013404f09dcc8eade69b473a5e6ca16076c86243ed0868fd",
+      "skillPath": "skills/ctx-upgrade/SKILL.md",
+      "source": "mksglu/context-mode",
+      "sourceType": "github"
+    },
+    "release": {
+      "commit": "3c6aebe41a73ab8ac1ff52a69508e4b8f3b93ccd",
+      "computedHash": "cbe259ffd4c657dff6b58001235a7a2c7549e6b8b81406e850eb1e3614f6eb65",
+      "skillPath": ".claude/skills/release/SKILL.md",
+      "source": "mksglu/context-mode",
+      "sourceType": "github"
+    }
+  },
+  "version": 2
+}
