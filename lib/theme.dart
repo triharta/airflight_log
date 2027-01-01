@@ -1,15 +1,15 @@
 import 'package:material_ui/material_ui.dart';
 
-const paper = Color(0xFFFAF9F5);
+const paper = Color(0xFFF8FAFC);
 const surface = Color(0xFFFFFFFF);
-const inputSurface = Color(0xFFF5F4F0);
-const ink = Color(0xFF1B1C1A);
-const inkMuted = Color(0xFF41484B);
-const signal = Color(0xFFA23F22);
-const primary = Color(0xFF003644);
-const outline = Color(0xFF6F797C);
-const outlineSoft = Color(0xFFC0C8CB);
-const danger = Color(0xFFBA1A1A);
+const inputSurface = Color(0xFFF1F5F9);
+const ink = Color(0xFF0F172A);
+const inkMuted = Color(0xFF475569);
+const signal = Color(0xFF0369A1);
+const primary = Color(0xFF0369A1);
+const outline = Color(0xFF64748B);
+const outlineSoft = Color(0xFFCBD5E1);
+const danger = Color(0xFFB91C1C);
 
 ThemeData buildFlightLogTheme() {
   final scheme = ColorScheme.fromSeed(
@@ -17,27 +17,27 @@ ThemeData buildFlightLogTheme() {
     brightness: Brightness.light,
     primary: primary,
     onPrimary: Colors.white,
-    primaryContainer: const Color(0xFFD6EAF0),
-    onPrimaryContainer: const Color(0xFF00303B),
-    secondary: signal,
+    primaryContainer: const Color(0xFFE0F2FE),
+    onPrimaryContainer: const Color(0xFF0C4A6E),
+    secondary: const Color(0xFF0F172A),
     onSecondary: Colors.white,
-    secondaryContainer: const Color(0xFFF8DDD2),
-    onSecondaryContainer: const Color(0xFF4A1806),
+    secondaryContainer: const Color(0xFFE2E8F0),
+    onSecondaryContainer: const Color(0xFF0F172A),
     error: danger,
     onError: Colors.white,
-    errorContainer: const Color(0xFFFFDAD6),
-    onErrorContainer: const Color(0xFF410002),
+    errorContainer: const Color(0xFFFEE2E2),
+    onErrorContainer: const Color(0xFF7F1D1D),
     surface: surface,
     onSurface: ink,
     surfaceContainerLowest: surface,
     surfaceContainerLow: inputSurface,
     surfaceContainer: paper,
-    surfaceContainerHigh: const Color(0xFFECEDEA),
-    surfaceContainerHighest: const Color(0xFFE3E8E8),
+    surfaceContainerHigh: const Color(0xFFE2E8F0),
+    surfaceContainerHighest: const Color(0xFFCBD5E1),
     onSurfaceVariant: inkMuted,
     outline: outline,
     outlineVariant: outlineSoft,
-    inverseSurface: primary,
+    inverseSurface: ink,
     onInverseSurface: paper,
     surfaceTint: Colors.transparent,
   );

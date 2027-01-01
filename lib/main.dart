@@ -1,12 +1,18 @@
+import 'dart:convert';
+
 import 'package:flutter_dotenv/flutter_dotenv.dart';
+import 'package:google_sign_in/google_sign_in.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import 'api.dart';
 import 'bluetooth_manager.dart';
 import 'format.dart';
+import 'logbooks_page.dart';
 import 'theme.dart';
 
 Future<void> main() async {
+  WidgetsFlutterBinding.ensureInitialized();
   await dotenv.load(fileName: 'config.env', isOptional: true);
   runApp(const AirFlightApp());
 }
@@ -53,13 +59,94 @@ class _FlightLogPageState extends State<FlightLogPage> {
   String _sourceFilter = 'all';
   int _displayDurationSeconds = 3;
   List<String> _espFlightOrderKeys = [];
+  late final GoogleSignIn _googleSignIn = GoogleSignIn(
+    scopes: const ['email', 'profile'],
+    serverClientId: dotenv.maybeGet('GOOGLE_CLIENT_ID'),
+  );
+  GoogleSignInAccount? _googleUser;
+  bool _isAdmin = false;
+  int _navIndex = 0;
 
   @override
   void initState() {
     super.initState();
     widget.bluetooth.addListener(_bluetoothChanged);
     widget.bluetooth.initialize();
-    _load();
+    WidgetsBinding.instance.addPostFrameCallback((_) => _initAsync());
+  }
+
+  Future<void> _initAsync() async {
+    await _restoreGoogleSignIn();
+    if (mounted) await _load();
+  }
+
+  Future<void> _restoreGoogleSignIn() async {
+    try {
+      final account = await _googleSignIn.signInSilently();
+      if (account == null) return;
+      final auth = await account.authentication;
+      if (auth.idToken != null && auth.idToken!.isNotEmpty) {
+        widget.api.setAuthToken(auth.idToken!);
+      }
+      if (mounted) {
+        setState(() => _googleUser = account);
+      }
+    } catch (_) {
+      // Tetap gunakan API_KEY fallback jika silent sign-in tidak tersedia.
+    }
+  }
+
+  Future<void> _handleGoogleAuth() async {
+    if (_googleUser != null) {
+      final logout = await showDialog<bool>(
+        context: context,
+        builder: (context) => AlertDialog(
+          title: const Text('Akun Google'),
+          content: Text(
+            'Masuk sebagai ${_googleUser!.displayName ?? _googleUser!.email}\n'
+            '(${_googleUser!.email})\n\n'
+            'Akses: ${_isAdmin ? 'Admin (Semua Rekapan Database)' : 'Pengguna (Jadwal Hari Ini)'}',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context, false),
+              child: const Text('Tutup'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(context, true),
+              child: const Text('Keluar'),
+            ),
+          ],
+        ),
+      );
+      if (logout == true) {
+        await _googleSignIn.signOut();
+        final fallbackKey = dotenv.maybeGet('API_KEY', fallback: '')!;
+        widget.api.setAuthToken(fallbackKey);
+        if (mounted) {
+          setState(() => _googleUser = null);
+          _message('Keluar dari akun Google.');
+          await _load();
+        }
+      }
+      return;
+    }
+
+    try {
+      final account = await _googleSignIn.signIn();
+      if (account == null) return;
+      final auth = await account.authentication;
+      if (auth.idToken != null && auth.idToken!.isNotEmpty) {
+        widget.api.setAuthToken(auth.idToken!);
+      }
+      if (!mounted) return;
+      setState(() => _googleUser = account);
+      _message('Masuk sebagai ${account.email}');
+      await _load();
+    } catch (e) {
+      if (!mounted) return;
+      _message('Login Google gagal: $e', error: true);
+    }
   }
 
   void _bluetoothChanged() {
@@ -73,6 +160,45 @@ class _FlightLogPageState extends State<FlightLogPage> {
     super.dispose();
   }
 
+  static const _cacheFlightsKey = 'cached_flights_json';
+  static const _cacheUpdatedAtKey = 'cached_flights_updated_at';
+
+  Future<void> _saveLocalCache(List<Flight> flights, DateTime? updatedAt) async {
+    final prefs = await SharedPreferences.getInstance();
+    final encoded = jsonEncode(
+      flights
+          .map(
+            (f) => {
+              ...f.toJson(),
+              if (f.id != null) 'id': f.id,
+              if (f.origin != null) 'origin': f.origin,
+            },
+          )
+          .toList(),
+    );
+    await prefs.setString(_cacheFlightsKey, encoded);
+    if (updatedAt != null) {
+      await prefs.setString(_cacheUpdatedAtKey, updatedAt.toIso8601String());
+    }
+  }
+
+  Future<FlightsData?> _loadLocalCache() async {
+    final prefs = await SharedPreferences.getInstance();
+    final raw = prefs.getString(_cacheFlightsKey);
+    if (raw == null || raw.isEmpty) return null;
+    try {
+      final decoded = jsonDecode(raw) as List<dynamic>;
+      final flights = decoded
+          .map((item) => Flight.fromJson(item as Map<String, dynamic>))
+          .toList();
+      final updatedRaw = prefs.getString(_cacheUpdatedAtKey);
+      final updatedAt = updatedRaw != null ? DateTime.tryParse(updatedRaw) : null;
+      return FlightsData(flights: flights, updatedAt: updatedAt);
+    } catch (_) {
+      return null;
+    }
+  }
+
   Future<void> _load() async {
     setState(() {
       _loading = true;
@@ -80,20 +206,40 @@ class _FlightLogPageState extends State<FlightLogPage> {
     });
     try {
       final result = await widget.api.fetchFlights();
+      await _saveLocalCache(result.flights, result.updatedAt);
       if (!mounted) return;
       setState(() {
         _flights = result.flights;
+        _isAdmin = result.isAdmin;
+        if (_dateFilter != 'all' &&
+            !_flights.any((f) => f.date == _dateFilter)) {
+          _dateFilter = 'all';
+        }
         _espFlightOrderKeys = _flights.map(_flightKey).toList();
         _updatedAt = result.updatedAt;
         _loading = false;
         _syncToEsp();
       });
     } on ApiException catch (error) {
+      final cached = await _loadLocalCache();
       if (!mounted) return;
-      setState(() {
-        _error = error.message;
-        _loading = false;
-      });
+      if (cached != null && cached.flights.isNotEmpty) {
+        setState(() {
+          _flights = cached.flights;
+          _espFlightOrderKeys = _flights.map(_flightKey).toList();
+          _updatedAt = cached.updatedAt;
+          _loading = false;
+        });
+        _syncToEsp();
+        _message(
+          'Mode offline: menggunakan data lokal (${cached.flights.length} penerbangan).',
+        );
+      } else {
+        setState(() {
+          _error = error.message;
+          _loading = false;
+        });
+      }
     }
   }
 
@@ -202,44 +348,46 @@ class _FlightLogPageState extends State<FlightLogPage> {
       builder: (dialogContext) => StatefulBuilder(
         builder: (context, setDialogState) => AlertDialog(
           title: const Text('Pengaturan tampilan ESP32'),
-          content: SizedBox(
-            width: 420,
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                TextField(
-                  controller: durationController,
-                  keyboardType: TextInputType.number,
-                  decoration: const InputDecoration(
-                    labelText: 'Durasi per penerbangan (detik)',
+          content: SingleChildScrollView(
+            child: SizedBox(
+              width: 420,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  TextField(
+                    controller: durationController,
+                    keyboardType: TextInputType.number,
+                    decoration: const InputDecoration(
+                      labelText: 'Durasi per penerbangan (detik)',
+                    ),
                   ),
-                ),
-                const SizedBox(height: 16),
-                const Align(
-                  alignment: Alignment.centerLeft,
-                  child: Text('Urutan penerbangan (tahan lalu geser)'),
-                ),
-                const SizedBox(height: 8),
-                SizedBox(
-                  height: 260,
-                  child: ReorderableListView(
-                    onReorderItem: (oldIndex, newIndex) {
-                      setDialogState(() {
-                        final item = order.removeAt(oldIndex);
-                        order.insert(newIndex, item);
-                      });
-                    },
-                    children: [
-                      for (final key in order)
-                        ListTile(
-                          key: ValueKey(key),
-                          leading: const Icon(Icons.drag_handle),
-                          title: Text(_flightLabel(key)),
-                        ),
-                    ],
+                  const SizedBox(height: 16),
+                  const Align(
+                    alignment: Alignment.centerLeft,
+                    child: Text('Urutan penerbangan (tahan lalu geser)'),
                   ),
-                ),
-              ],
+                  const SizedBox(height: 8),
+                  SizedBox(
+                    height: 220,
+                    child: ReorderableListView(
+                      onReorderItem: (oldIndex, newIndex) {
+                        setDialogState(() {
+                          final item = order.removeAt(oldIndex);
+                          order.insert(newIndex, item);
+                        });
+                      },
+                      children: [
+                        for (final key in order)
+                          ListTile(
+                            key: ValueKey(key),
+                            leading: const Icon(Icons.drag_handle),
+                            title: Text(_flightLabel(key)),
+                          ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
             ),
           ),
           actions: [
@@ -256,7 +404,10 @@ class _FlightLogPageState extends State<FlightLogPage> {
       ),
     );
     final seconds = int.tryParse(durationController.text.trim());
-    durationController.dispose();
+    Future<void>.delayed(
+      const Duration(milliseconds: 300),
+      durationController.dispose,
+    );
     if (saved != true || seconds == null || seconds < 1 || !mounted) return;
     setState(() {
       _displayDurationSeconds = seconds.clamp(1, 3600);
@@ -278,10 +429,12 @@ class _FlightLogPageState extends State<FlightLogPage> {
     return date == 0 ? (a.id ?? 0).compareTo(b.id ?? 0) : date;
   }
 
-  void _message(String text, {bool error = false}) =>
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(text), backgroundColor: error ? danger : ink),
-      );
+  void _message(String text, {bool error = false}) {
+    if (!mounted) return;
+    ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+      SnackBar(content: Text(text), backgroundColor: error ? danger : ink),
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -295,7 +448,11 @@ class _FlightLogPageState extends State<FlightLogPage> {
             const SizedBox(width: 8),
             Flexible(
               child: Text(
-                'Air Flight Log',
+                _navIndex == 0
+                    ? 'Air Flight Log'
+                    : _navIndex == 1
+                    ? 'Log Jam Terbang'
+                    : 'Log Service Pesawat',
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
               ),
@@ -304,38 +461,66 @@ class _FlightLogPageState extends State<FlightLogPage> {
         ),
         actions: [
           IconButton(
+            tooltip: _googleUser != null
+                ? 'Akun: ${_googleUser!.email}'
+                : 'Login dengan Google',
+            onPressed: _handleGoogleAuth,
+            icon: Icon(
+              _googleUser != null
+                  ? Icons.verified_user_outlined
+                  : Icons.account_circle_outlined,
+            ),
+          ),
+          IconButton(
             tooltip: 'Atur tampilan ESP32',
             onPressed: _openEspSettings,
             icon: const Icon(Icons.tune),
           ),
           _BluetoothStatus(manager: widget.bluetooth, flights: _espFlights),
-          if (_updatedAt != null && MediaQuery.sizeOf(context).width >= 500)
-            Padding(
-              padding: const EdgeInsets.only(right: 8),
-              child: Center(
-                child: Chip(
-                  label: Text(formatShortSync(_updatedAt!)),
-                  visualDensity: VisualDensity.compact,
-                  side: BorderSide.none,
-                  backgroundColor: inputSurface,
-                ),
-              ),
-            ),
-          IconButton(
-            onPressed: _loading ? null : _load,
-            tooltip: 'Sinkronkan data',
-            icon: const Icon(Icons.refresh),
-          ),
           const SizedBox(width: 4),
         ],
       ),
-      floatingActionButton: FloatingActionButton.extended(
-        onPressed: () => _openEditor(),
-        icon: const Icon(Icons.add),
-        label: const Text('Tambah penerbangan'),
-        tooltip: 'Tambah penerbangan',
+      bottomNavigationBar: NavigationBar(
+        selectedIndex: _navIndex,
+        backgroundColor: surface,
+        indicatorColor: const Color(0xFFE0F2FE),
+        onDestinationSelected: (index) {
+          if (index == _navIndex) return;
+          setState(() => _navIndex = index);
+        },
+        destinations: const [
+          NavigationDestination(
+            icon: Icon(Icons.flight_takeoff_outlined),
+            selectedIcon: Icon(Icons.flight_takeoff, color: primary),
+            label: 'Jadwal',
+          ),
+          NavigationDestination(
+            icon: Icon(Icons.schedule_outlined),
+            selectedIcon: Icon(Icons.schedule, color: primary),
+            label: 'Jam Terbang',
+          ),
+          NavigationDestination(
+            icon: Icon(Icons.build_outlined),
+            selectedIcon: Icon(Icons.build, color: primary),
+            label: 'Service',
+          ),
+        ],
       ),
-      body: SafeArea(
+      floatingActionButton: _navIndex == 0
+          ? FloatingActionButton.extended(
+              onPressed: () => _openEditor(),
+              icon: const Icon(Icons.add),
+              label: const Text('Tambah penerbangan'),
+              tooltip: 'Tambah penerbangan',
+            )
+          : null,
+      body: _navIndex != 0
+          ? LogbooksPage(
+              api: widget.api,
+              initialTab: _navIndex - 1,
+              embedded: true,
+            )
+          : SafeArea(
         child: LayoutBuilder(
           builder: (context, constraints) {
             final wide = constraints.maxWidth >= 760;

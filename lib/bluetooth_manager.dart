@@ -150,15 +150,16 @@ class BluetoothManager extends ChangeNotifier {
     final frame = 'AIRFLIGHT/1\n$payload\nEND\n';
     try {
       await _writePaced(Uint8List.fromList(utf8.encode(frame)));
-      await completer.future.timeout(const Duration(seconds: 8));
+      await completer.future.timeout(const Duration(seconds: 12));
       state = BluetoothLinkState.connected;
       message = 'ESP32 diperbarui, ${flights.length} penerbangan';
     } on TimeoutException {
-      state = BluetoothLinkState.error;
+      state = isConnected ? BluetoothLinkState.connected : BluetoothLinkState.error;
       message = 'ESP32 tidak mengirim konfirmasi';
     } catch (_) {
       state = BluetoothLinkState.error;
       message = 'Gagal mengirim data ke ESP32';
+      if (!isConnected) _scheduleReconnect();
     } finally {
       if (identical(_syncCompleter, completer)) _syncCompleter = null;
       _pendingRequestId = null;
@@ -168,9 +169,8 @@ class BluetoothManager extends ChangeNotifier {
 
   Future<void> _writePaced(Uint8List bytes) async {
     // ESP32 BluetoothSerial only buffers 512 bytes in its RX queue. Sending
-    // the whole JSON frame at once overflows the queue while the OLED redraws,
-    // so stream it in small chunks and wait for each chunk to be flushed.
-    const chunkSize = 128;
+    // smaller chunks with slightly more pacing avoids RX overflow / BT drops.
+    const chunkSize = 64;
     for (var offset = 0; offset < bytes.length; offset += chunkSize) {
       final end = offset + chunkSize < bytes.length
           ? offset + chunkSize
@@ -179,7 +179,7 @@ class BluetoothManager extends ChangeNotifier {
       if (connection == null) throw StateError('Not connected');
       connection.output.add(Uint8List.fromList(bytes.sublist(offset, end)));
       await connection.output.allSent.timeout(const Duration(seconds: 3));
-      await Future<void>.delayed(const Duration(milliseconds: 20));
+      await Future<void>.delayed(const Duration(milliseconds: 30));
     }
   }
 
@@ -230,20 +230,26 @@ class BluetoothManager extends ChangeNotifier {
     if (_reconnecting || _manualDisconnect || _lastDevice == null) return;
     _reconnecting = true;
     _reconnectTimer?.cancel();
-    _reconnectTimer = Timer.periodic(const Duration(seconds: 15), (timer) async {
+    Future<void> attempt() async {
       final target = _lastDevice;
       if (target == null || _manualDisconnect || isConnected) {
-        timer.cancel();
+        _reconnectTimer?.cancel();
         _reconnecting = false;
         return;
       }
       if (_connectInProgress) return;
       await connect(target, retry: true);
       if (isConnected) {
-        timer.cancel();
+        _reconnectTimer?.cancel();
         _reconnecting = false;
       }
-    });
+    }
+
+    Future<void>.delayed(const Duration(seconds: 2), attempt);
+    _reconnectTimer = Timer.periodic(
+      const Duration(seconds: 5),
+      (_) => attempt(),
+    );
   }
 
   @override
